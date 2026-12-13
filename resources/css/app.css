@@ -187,3 +187,80 @@ select {
     --primary-foreground: hsl(224, 40%, 8%);
     --ring: hsl(187, 82%, 52%);
 }
+
+/* ---------------------------------------------------------------------------
+   Holo ring: a foil border for a call to action.
+
+   The landing hero's two CTAs are the same pill, so the only thing separating
+   the primary one is its border - which is exactly the trick the cards
+   themselves use. Colours are the ENERGY TYPE palette the product already
+   ships (landing.tsx TYPES / pcg frame colours), not a generic rainbow, so the
+   button reads as part of the same system as the cards it opens.
+
+   Drawn on a pseudo-element with a mask so the pill keeps its own opaque
+   background: a gradient BORDER, not a gradient button. The 1px inset is the
+   border weight; `background-size: 300%` is what the drift animates across. */
+.holo-ring {
+    /* Deliberately NOT a stacking context (no isolate, no z-index): the glow below
+       is a negative-z-index child, and it only lands BEHIND this pill's own
+       background while this element stays z-auto. It settles above the hero's
+       -z-10 grid backdrop, which is the layer it is meant to sit on. */
+    position: relative;
+}
+
+.holo-ring::before {
+    content: '';
+    position: absolute;
+    inset: 0;
+    padding: 1.5px;
+    border-radius: inherit;
+    background: linear-gradient(100deg, #ec4b34, #f4cb3a, #66c05c, #4fa0dd, #a862b0, #ec74ac, #ec4b34);
+    background-size: 300% 100%;
+    /* xor is Safari's spelling of `exclude`; both are needed for the ring to be
+       hollow rather than a filled gradient sitting over the label. */
+    -webkit-mask:
+        linear-gradient(#000 0 0) content-box,
+        linear-gradient(#000 0 0);
+    -webkit-mask-composite: xor;
+    mask:
+        linear-gradient(#000 0 0) content-box,
+        linear-gradient(#000 0 0);
+    mask-composite: exclude;
+    pointer-events: none;
+    animation: holo-ring-drift 9s linear infinite;
+}
+
+/* The same gradient again, blurred and pushed under the pill: the glow is what
+   makes the border catch the eye at rest, and it doubles on hover. */
+.holo-ring::after {
+    content: '';
+    position: absolute;
+    inset: -2px;
+    z-index: -1;
+    border-radius: inherit;
+    background: linear-gradient(100deg, #ec4b34, #f4cb3a, #66c05c, #4fa0dd, #a862b0, #ec74ac, #ec4b34);
+    background-size: 300% 100%;
+    filter: blur(9px);
+    opacity: 0.35;
+    pointer-events: none;
+    transition: opacity 200ms ease;
+    animation: holo-ring-drift 9s linear infinite;
+}
+
+.holo-ring:hover::after,
+.holo-ring:focus-visible::after {
+    opacity: 0.6;
+}
+
+@keyframes holo-ring-drift {
+    to {
+        background-position: 300% 0;
+    }
+}
+
+@media (prefers-reduced-motion: reduce) {
+    .holo-ring::before,
+    .holo-ring::after {
+        animation: none;
+    }
+}

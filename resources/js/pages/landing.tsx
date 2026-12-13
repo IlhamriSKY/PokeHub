@@ -7,14 +7,16 @@ import LoginPanel from '@/components/login-panel';
 import { PokeCard } from '@/components/PokeCard';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
+import { type WrappedStats } from '@/components/wrapped-frame';
+import { StoryPhone } from '@/components/wrapped-preview';
 import { useAppearance } from '@/hooks/use-appearance';
 import { resolveOverrides, type Axes } from '@/lib/cardModel';
 import { useCardOptions, type CardOptions } from '@/lib/options';
 import { avatarUrl, raritiesFromOptions, rarityOf, type Profile, type Rarity } from '@/lib/rarities';
 import { type SharedData } from '@/types';
-import { Head, Link, usePage } from '@inertiajs/react';
-import { ArrowRight, ChevronDown, Moon, Sparkles, Sun } from 'lucide-react';
-import { useCallback, useMemo, useState } from 'react';
+import { Deferred, Head, Link, usePage } from '@inertiajs/react';
+import { ArrowRight, CalendarDays, ChevronDown, Code2, Film, Moon, Palette, Search, Sparkles, Sun, Zap } from 'lucide-react';
+import { memo, useCallback, useEffect, useMemo, useRef, useState, type CSSProperties } from 'react';
 
 /** Editable per login in the dashboard's admin panel; `axes` is the saved frame/effect blob. */
 type ShowcaseEntry = {
@@ -113,6 +115,14 @@ const STEPS = [
     { n: 4, title: 'Sign in to claim your own', body: 'Claiming lets you regenerate it, restyle it, or make it private.' },
 ];
 
+/** What a Wrapped holds, for the landing's Wrapped section. */
+const WRAPPED_FEATURES = [
+    { icon: Film, title: 'A story video', body: '14 seconds at 1080×1920 with an original chiptune, laid out for Instagram stories.' },
+    { icon: Zap, title: 'A power level', body: 'A CP out of 5,000 from every kind of work: commits, reviews, streak days and stars.' },
+    { icon: Palette, title: 'Three looks', body: 'Holo, Pokédex or Classic, each in dark and light.' },
+    { icon: Code2, title: 'A README embed', body: 'One line of Markdown, and the picture follows the year as it goes on.' },
+];
+
 /**
  * The FAQ, kept as data beside STEPS so the answers are one place to edit. The last two are
  * disclaimers rather than questions, and their wording is deliberate.
@@ -136,7 +146,15 @@ const FAQ = [
     },
     {
         q: 'How many times can I regenerate my card?',
-        a: 'Five times a day, and only for your own card. The very first one on a new account is on the house and does not count, so signing in never costs you a regeneration just to see yourself. The window is a rolling 24 hours from your first press rather than midnight, and the dashboard shows how many you have left and when they come back. The cap exists because every regeneration is a real AI writing job on our own hardware - looking other people up is not, so searching handles from the home page never spends it, and opening a card that already exists costs nothing at all.',
+        a: 'Five times a day, and only for your own card. The very first one on a new account is on the house and does not count, so signing in never costs you a regeneration just to see yourself. The window is a rolling 24 hours from your first press rather than midnight, and the dashboard shows how many you have left and when they come back. The cap exists because every regeneration is a real AI writing job - looking other people up is not, so searching handles from the home page never spends it, and opening a card that already exists costs nothing at all.',
+    },
+    {
+        q: 'What is PokeHub Wrapped?',
+        a: 'Every card has one: the year on GitHub printed under the card like the bottom half of a trading card - contributions, the longest streak, the best month, the signature repo and a heatmap of every day - with a trainer rank and a power level. It comes as a story video with music, a story image and a README embed, and it opens from the card page or from the Wrapped box on this page.',
+    },
+    {
+        q: 'How is the power level worked out?',
+        a: 'Like a Pokémon’s CP: every kind of work in the year counts, weighted by how much it takes - a review or a day on the streak counts for more than a single commit - and it climbs quickly at first and then flattens towards 5,000, so a huge year sits near the top without passing it. The trainer rank beside it comes from contributions alone.',
     },
     {
         q: 'Do you read anything private from my GitHub?',
@@ -144,7 +162,7 @@ const FAQ = [
     },
     {
         q: 'Why does generating a card take so long?',
-        a: 'The species name, the flavour text and both attacks are written by an AI, and it is a Qwen model running locally on our own hardware rather than a paid API. That is slower - budget up to two minutes for a first card. Once it is generated it is cached, so opening it again is instant.',
+        a: 'The species name, the flavour text and both attacks are written by an AI, with a model on our own hardware standing by when the main one is busy. The card opens as soon as GitHub has answered and the text arrives on it a few seconds later. Once it is generated it is cached, so opening it again is instant.',
     },
     {
         q: 'Can I pick my own type and rarity?',
@@ -300,15 +318,283 @@ function ZoomOverlay({ entry, rarities, options, onClose }: { entry: ShowcaseEnt
     );
 }
 
+/**
+ * Faces of the trainers already here, sliding past under the hero. The track holds the list twice
+ * and slides by half, so the loop has no seam; hovering stops it so a face can be clicked.
+ */
+function TrainerMarquee({ trainers }: { trainers: Pick<Profile, 'login' | 'avatar'>[] }) {
+    if (trainers.length < 6) return null;
+
+    return (
+        <div className="group overflow-hidden [mask-image:linear-gradient(to_right,transparent,black_8%,black_92%,transparent)]">
+            <ul
+                className="pokehub-marquee flex w-max py-2 group-hover:[animation-play-state:paused]"
+                style={{ animationDuration: `${trainers.length * 2.5}s` }}
+            >
+                {[...trainers, ...trainers].map((t, i) => {
+                    // The second copy only exists to close the loop: hidden from screen readers and the tab order.
+                    const copy = i >= trainers.length;
+
+                    return (
+                        <li key={i} aria-hidden={copy || undefined} className="pr-3">
+                            <Link
+                                href={`/${t.login}`}
+                                title={`@${t.login}`}
+                                tabIndex={copy ? -1 : undefined}
+                                className="ring-border hover:ring-primary block rounded-full ring-2 transition-[box-shadow,scale] hover:scale-110"
+                            >
+                                <img
+                                    src={avatarUrl(t, 96)}
+                                    alt={`@${t.login}`}
+                                    loading="lazy"
+                                    className="bg-muted size-12 rounded-full object-cover"
+                                />
+                            </Link>
+                        </li>
+                    );
+                })}
+            </ul>
+        </div>
+    );
+}
+
+type DeckEntry = { login: string; name: string; profile: Profile; rarity: string; axes: Partial<Axes> };
+
+/** Cards a visitor can see in the pile; the rest wait unmounted, since each one is a full holo stack. */
+const VISIBLE = 4;
+/** One pull: the top card's arc out and back under the deck, while the rest move up a place. */
+const PULL_MS = 650;
+/** Ask for the next batch while this many cards nobody has pulled yet are still waiting. */
+const REFILL_AT = 4;
+/** The most cards the deck keeps; the longest-ago pulls drop off the back. */
+const KEEP = 40;
+
+/**
+ * Each layer a little lower and turned, so the pile reads as a hand-held deck. Position and turn
+ * only, no scale: a scale change makes the browser re-draw every holo card on every frame, while
+ * a move or a turn is the compositor's alone. Measured: scaled layers dropped a third of the frames.
+ */
+const layer = (depth: number) => `translate3d(0, ${depth * 14}px, 0) rotate(${[0, -4, 3, -2][depth]}deg)`;
+
+/** One deck card. Memoised: a pull only moves the wrappers, and must not re-render four holo stacks. */
+const DeckCard = memo(function DeckCard({ entry, rarities, options }: { entry: DeckEntry; rarities: Rarity[]; options: CardOptions }) {
+    const rarity = rarityOf(rarities, entry.rarity);
+
+    return <PokeCard profile={entry.profile} rarity={rarity} {...resolveOverrides(options, entry.axes, rarity)} />;
+});
+
+/**
+ * An endless deck of real generated cards, gacha-style. A click sends the top card off in one arc
+ * that ends under the pile (card.css pokehub-throw-*) while every other card moves up a place in
+ * the same moment, so a pull is one movement rather than two.
+ *
+ * Lazy and endless: nothing is fetched until the deck is near the screen, and the next batch of
+ * cards nobody has pulled yet is fetched in the background before the fresh ones run out
+ * (LandingController::deck).
+ */
+function CardDeck({ rarities, options }: { rarities: Rarity[]; options: CardOptions }) {
+    const ref = useRef<HTMLDivElement>(null);
+    const [deck, setDeck] = useState<DeckEntry[]>([]);
+    const [state, setState] = useState<'waiting' | 'ready' | 'empty'>('waiting');
+    const [thrown, setThrown] = useState<string | null>(null);
+    const [pulls, setPulls] = useState(0);
+    const seen = useRef(new Set<string>());
+    const loading = useRef(false);
+    const lastPull = useRef(0);
+    const decoded = useRef(new Set<string>());
+    // Whether the spare under the pile may mount; see `shown` below.
+    const [spare, setSpare] = useState(true);
+
+    const load = useCallback(async () => {
+        if (loading.current) return;
+        loading.current = true;
+        try {
+            const res = await fetch(`/api/deck?seen=${[...seen.current].slice(-200).join(',')}`);
+            const batch: DeckEntry[] = res.ok ? await res.json() : [];
+            setDeck((d) => {
+                const have = new Set(d.map((e) => e.login));
+                const add = batch.filter((e) => !have.has(e.login));
+                // Same array when nothing is new, so a small pool cannot loop on refills.
+                if (!add.length) return d;
+
+                // New trainers go right behind the cards on show, so the next pulls meet them first.
+                return [...d.slice(0, VISIBLE), ...add, ...d.slice(VISIBLE)].slice(0, KEEP);
+            });
+            setState((s) => (s === 'waiting' ? (batch.length ? 'ready' : 'empty') : s));
+        } catch {
+            setState((s) => (s === 'waiting' ? 'empty' : s));
+        } finally {
+            loading.current = false;
+        }
+    }, []);
+
+    // The first batch only once the deck is near the screen.
+    useEffect(() => {
+        const el = ref.current;
+        if (!el) return;
+        const io = new IntersectionObserver(
+            ([e]) => {
+                if (!e.isIntersecting) return;
+                io.disconnect();
+                load();
+            },
+            { rootMargin: '400px' },
+        );
+        io.observe(el);
+
+        return () => io.disconnect();
+    }, [load]);
+
+    // The card on top has been seen; refill before the unseen ones run low. The photos of the next
+    // few cards are decoded off the main thread now, so none is decoded in the frame it appears.
+    useEffect(() => {
+        if (!deck.length) return;
+        seen.current.add(deck[0].login);
+        if (deck.filter((e) => !seen.current.has(e.login)).length < REFILL_AT) load();
+        for (const e of deck.slice(0, VISIBLE + 3)) {
+            if (decoded.current.has(e.login)) continue;
+            decoded.current.add(e.login);
+            const img = new Image();
+            img.src = avatarUrl(e.profile, 360);
+            img.decode().catch(() => {});
+        }
+    }, [deck, load]);
+
+    // The next spare mounts once the arc is over and the browser is idle, never mid-animation.
+    useEffect(() => {
+        if (thrown) return;
+        const idle = window.requestIdleCallback ?? ((cb: () => void) => window.setTimeout(cb, 50));
+        const cancel = window.cancelIdleCallback ?? window.clearTimeout;
+        const id = idle(() => setSpare(true));
+
+        return () => cancel(id);
+    }, [thrown]);
+
+    const pull = () => {
+        // One pull at a time is enough; a quicker double click would cut the arc short.
+        if (deck.length < 2 || performance.now() - lastPull.current < PULL_MS / 2) return;
+        lastPull.current = performance.now();
+        // In the same render as the click: the card that was the spare moves up into the pile, and
+        // no new spare mounts until the arc is over.
+        setSpare(false);
+        setThrown(deck[0].login);
+        setDeck((d) => [...d.slice(1), d[0]]);
+        setPulls((p) => p + 1);
+    };
+
+    if (state === 'empty') return null;
+    const top = deck[0];
+    const topRarity = top && rarityOf(rarities, top.rarity);
+    // The pile, plus one spare already mounted under it, so a pull moves cards rather than mounting
+    // one. The next spare mounts only once the arc is over, never in the frame of the click.
+    const shown = deck.slice(0, spare ? VISIBLE + 1 : VISIBLE);
+    const back = thrown && !shown.some((e) => e.login === thrown) ? deck.find((e) => e.login === thrown) : undefined;
+
+    return (
+        <div ref={ref} className="grid items-center gap-10 lg:grid-cols-[minmax(0,1fr)_auto]">
+            <div className="text-center lg:text-left">
+                <Badge variant="secondary" className="mb-4 gap-1.5 px-3 py-1">
+                    <Sparkles className="h-3 w-3" />
+                    {'Pull a card'}
+                </Badge>
+                <h2 className="text-3xl font-black tracking-tight text-balance sm:text-4xl">{'Who is in the next pack?'}</h2>
+                <p className="text-muted-foreground mx-auto mt-3 max-w-xl leading-relaxed text-pretty lg:mx-0">
+                    {
+                        'Tap the deck. The top card goes to the back and the next trainer turns up - every one a real card someone generated here, and the deck never runs out.'
+                    }
+                </p>
+                {top ? (
+                    <div
+                        key={top.login}
+                        className="animate-in fade-in slide-in-from-bottom-2 bg-background/60 mx-auto mt-6 max-w-sm rounded-xl border p-4 duration-500 lg:mx-0"
+                    >
+                        <p className="text-muted-foreground text-xs font-medium tracking-wide uppercase">{topRarity.label}</p>
+                        <p className="mt-1 truncate text-lg font-bold">{top.name}</p>
+                        <p className="text-muted-foreground text-sm">@{top.login}</p>
+                        <Link
+                            href={`/${top.login}`}
+                            className="text-primary mt-3 inline-flex items-center gap-1.5 text-sm font-semibold hover:underline"
+                        >
+                            {'Open this card'}
+                            <ArrowRight className="h-4 w-4" />
+                        </Link>
+                    </div>
+                ) : (
+                    <div className="bg-muted/60 mx-auto mt-6 h-[7.5rem] max-w-sm animate-pulse rounded-xl border lg:mx-0" />
+                )}
+                <p className="text-muted-foreground mt-3 text-xs tabular-nums">{pulls === 0 ? 'Tap to pull' : `${pulls} pulled`}</p>
+            </div>
+
+            <button
+                type="button"
+                onClick={pull}
+                disabled={!top}
+                aria-label={top ? `Pull the next card. Showing ${top.name}` : 'Loading the deck'}
+                className="focus-visible:ring-ring relative mx-auto aspect-[0.718] w-[min(70vw,280px)] cursor-pointer rounded-xl focus-visible:ring-2 focus-visible:outline-none disabled:cursor-progress"
+            >
+                {!top &&
+                    [2, 1, 0].map((d) => (
+                        <span
+                            key={d}
+                            className="bg-muted absolute inset-0 animate-pulse rounded-xl border"
+                            style={{ transform: layer(d), zIndex: 10 - d }}
+                        />
+                    ))}
+                {[...shown, ...(back ? [back] : [])].map((e) => {
+                    const depth = deck.indexOf(e);
+                    const flying = e.login === thrown;
+
+                    return (
+                        <div
+                            key={e.login}
+                            className="absolute inset-0 will-change-transform"
+                            onAnimationEnd={(ev) => flying && ev.animationName.startsWith('pokehub-throw') && setThrown(null)}
+                            style={
+                                flying
+                                    ? ({
+                                          '--from': layer(0),
+                                          '--to': layer(Math.min(depth, VISIBLE - 1)),
+                                          // Two identical keyframes, alternated, so the next pull restarts the arc.
+                                          animation: `${pulls % 2 ? 'pokehub-throw-a' : 'pokehub-throw-b'} ${PULL_MS}ms cubic-bezier(0.4, 0, 0.2, 1) both`,
+                                      } as CSSProperties)
+                                    : {
+                                          // The spare sits exactly under the last visible card.
+                                          transform: layer(Math.min(depth, VISIBLE - 1)),
+                                          zIndex: 10 - depth,
+                                          transition: `transform ${PULL_MS * 0.75}ms cubic-bezier(0.2, 0.8, 0.2, 1)`,
+                                      }
+                            }
+                        >
+                            <DeckCard entry={e} rarities={rarities} options={options} />
+                            {depth === 0 && pulls > 0 && (
+                                <span
+                                    key={pulls}
+                                    aria-hidden="true"
+                                    className="pokehub-pull-flash pointer-events-none absolute inset-0 rounded-[4.55%/3.5%]"
+                                />
+                            )}
+                        </div>
+                    );
+                })}
+            </button>
+        </div>
+    );
+}
+
 export default function Landing({
     showcase,
     trainers = [],
+    trainerCount = 0,
     showLogin,
     status,
+    wrapped,
 }: {
     showcase: ShowcaseEntry[];
-    /** Random public generated cards, for the faces on the gallery link (LandingController::trainers). */
+    /** The first showcase trainer's running year, deferred (LandingController::index). */
+    wrapped?: { year: number; stats: WrappedStats } | null;
+    /** Random public generated cards: faces for the marquee (LandingController::pool). */
     trainers?: Pick<Profile, 'login' | 'avatar'>[];
+    trainerCount?: number;
     showLogin?: boolean;
     status?: string;
 }) {
@@ -428,58 +714,19 @@ export default function Landing({
                                 something - on a card, to claim it. */}
                             <GenerateForm />
 
-                            {/* Two ways on from the search box, and the gallery leads. It used to be
-                                the second button on the closing panel, which is the wrong place for
-                                it: by then the visitor has scrolled the whole page without ever
-                                being shown that other people's cards exist.
-
-                                The four faces are what make it worth pressing. They are the same
-                                trainers fanned out beside this column, so the row SHOWS what is
-                                behind the click instead of describing it - and a stack of real
-                                avatars is the one thing on this page that says "other people are
-                                already in here".
-
-                                The sign-in is deliberately not in the label. /cards is behind auth
-                                and stores itself as the intended URL, so the trip through GitHub
-                                lands on the gallery - but "sign in to browse" is a toll, and the
-                                cards are the reason. Same argument the hero already makes about not
-                                asking for an account before anyone has seen a card.
-
-                                "See how it works" keeps a real control and a real target - the
-                                objection it was written against was underlined prose, not a quieter
-                                variant - but it steps back to ghost so the gallery wins the eye.
-                                Still a plain anchor: it is a hash jump, not a visit. */}
-                            <div className="mt-6 flex flex-col items-center justify-center gap-3 sm:flex-row">
+                            {/* The search box is the one action here. Everything else this column used to
+                                offer as buttons now has its own section below (Wrapped, how it works), and
+                                the gallery is one quiet line: the marquee under the hero shows who is in it. */}
+                            {trainerCount > 0 && (
                                 <Link
                                     href="/cards"
-                                    className="border-border/70 bg-card hover:border-primary/60 hover:bg-accent focus-visible:ring-ring group inline-flex h-12 items-center gap-3 rounded-full border pr-5 pl-3 shadow-sm transition-colors focus-visible:ring-2 focus-visible:ring-offset-2 focus-visible:outline-none"
+                                    className="text-muted-foreground hover:text-foreground group mt-6 inline-flex items-center gap-1.5 text-sm transition-colors"
                                 >
-                                    {/* Real trainers, drawn fresh on every visit. The showcase is the
-                                        fallback for a site with nothing generated yet - and only
-                                        that, because the four showcase cards are already fanned out
-                                        either side of this column, so using them here would show the
-                                        same four faces twice and say nothing. */}
-                                    <span className="flex -space-x-2.5">
-                                        {(trainers.length ? trainers : showcase.slice(0, 4).map((s) => s.profile)).map((t) => (
-                                            <img
-                                                key={t.login}
-                                                src={avatarUrl(t, 48)}
-                                                alt=""
-                                                loading="lazy"
-                                                className="border-card h-7 w-7 rounded-full border-2 object-cover"
-                                            />
-                                        ))}
-                                    </span>
-                                    <span className="text-sm font-semibold">{'Browse trainer cards'}</span>
+                                    <span className="text-foreground font-semibold tabular-nums">{trainerCount.toLocaleString('en')}</span>
+                                    {' trainers already have a card · Browse the gallery'}
                                     <ArrowRight className="h-4 w-4 transition-transform group-hover:translate-x-0.5" />
                                 </Link>
-                                <Button asChild variant="ghost" className="h-12">
-                                    <a href="#how">
-                                        {'See how it works'}
-                                        <ArrowRight />
-                                    </a>
-                                </Button>
-                            </div>
+                            )}
                         </div>
 
                         <div className="hidden items-center justify-start xl:flex">
@@ -515,6 +762,87 @@ export default function Landing({
                                 onZoom={setZoom}
                             />
                         ))}
+                    </div>
+                </div>
+            </section>
+
+            {/* ---------- trainers ---------- */}
+            <section aria-label="Trainers on PokeHub" className="mx-auto max-w-6xl px-4">
+                <TrainerMarquee trainers={trainers} />
+            </section>
+
+            {/* ---------- deck ---------- */}
+            <section id="deck" className="mx-auto max-w-6xl px-4 py-14">
+                <CardDeck rarities={rarities} options={options} />
+            </section>
+
+            {/* ---------- wrapped ---------- */}
+            {/* Right under the hero: the card is the first thing a visitor makes, the year is the
+                second, and it plays here on a real trainer so nobody has to imagine it. */}
+            <BallRule />
+            <section id="wrapped" className="mx-auto max-w-6xl scroll-mt-16 px-4 py-14">
+                <div className="bg-card relative overflow-hidden rounded-2xl border">
+                    <LinePokeball still className="text-muted-foreground/20 -top-16 -left-16" size="h-40 w-40" />
+                    <div className="relative grid items-center gap-10 p-6 sm:p-10 lg:grid-cols-[minmax(0,1fr)_300px]">
+                        <div>
+                            <Badge variant="secondary" className="mb-4 gap-1.5 px-3 py-1">
+                                <CalendarDays className="h-3 w-3" />
+                                {`PokeHub Wrapped ${new Date().getFullYear()}`}
+                            </Badge>
+                            <h2 className="text-3xl font-black tracking-tight text-balance sm:text-4xl">{'Your year on GitHub, as a story'}</h2>
+                            <p className="text-muted-foreground mt-3 max-w-xl leading-relaxed text-pretty">
+                                {
+                                    'Every card comes with its year: contributions, streak, best month and signature repo, printed under the card like the bottom half of a trading card - with a power level to show for it.'
+                                }
+                            </p>
+                            <ul className="mt-6 grid gap-3 sm:grid-cols-2">
+                                {WRAPPED_FEATURES.map((f) => (
+                                    <li key={f.title} className="bg-background/60 flex gap-3 rounded-xl border p-4">
+                                        <span className="bg-primary/15 text-primary grid h-9 w-9 shrink-0 place-items-center rounded-full">
+                                            <f.icon className="h-4 w-4" />
+                                        </span>
+                                        <span>
+                                            <span className="block text-sm font-semibold">{f.title}</span>
+                                            <span className="text-muted-foreground mt-0.5 block text-sm leading-relaxed text-pretty">{f.body}</span>
+                                        </span>
+                                    </li>
+                                ))}
+                            </ul>
+                            {/* No second search box: the one in the hero makes the card, and every card
+                                page opens its Wrapped. This only takes the visitor back up to it. */}
+                            <Button
+                                size="lg"
+                                className="mt-7 h-12 gap-2 px-6 text-base"
+                                onClick={() => {
+                                    const input = document.querySelector<HTMLInputElement>('input[name="login"]');
+                                    input?.scrollIntoView({ behavior: 'smooth', block: 'center' });
+                                    input?.focus({ preventScroll: true });
+                                }}
+                            >
+                                <Search className="h-4 w-4" />
+                                {'Find your card first'}
+                            </Button>
+                            <p className="text-muted-foreground mt-3 text-xs">{'Every card page opens its Wrapped.'}</p>
+                        </div>
+
+                        <div className="mx-auto w-full max-w-[300px]">
+                            <Deferred data="wrapped" fallback={<div className="bg-muted aspect-[9/16] animate-pulse rounded-[28px] border" />}>
+                                {wrapped && showcase[0] ? (
+                                    <div className="space-y-3">
+                                        <StoryPhone card={showcase[0]} stats={wrapped.stats} year={wrapped.year} slug={showcase[0].login} />
+                                        <Link
+                                            href={`/${showcase[0].login}/${wrapped.year}`}
+                                            className="text-muted-foreground hover:text-foreground flex items-center justify-center gap-1.5 text-sm transition-colors"
+                                        >
+                                            {`${showcase[0].name}'s ${wrapped.year}`}
+                                            <ArrowRight className="h-3.5 w-3.5" />
+                                        </Link>
+                                    </div>
+                                ) : (
+                                    <div />
+                                )}
+                            </Deferred>
+                        </div>
                     </div>
                 </div>
             </section>

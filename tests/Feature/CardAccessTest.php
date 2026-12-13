@@ -130,6 +130,27 @@ class CardAccessTest extends TestCase
         });
     }
 
+    /** The endless deck deals from the same pool, so the same rule holds for it. */
+    public function test_the_landing_deck_never_deals_a_private_owner()
+    {
+        Cache::forget(LandingController::TRAINERS_KEY);
+        foreach (['shown', 'hidden'] as $login) {
+            Profile::create([
+                'login' => $login,
+                'github_json' => ['login' => $login, 'name' => $login, 'avatar' => 'https://avatars.example/'.$login],
+                'card_json' => ['ai' => null, 'rarity' => 'common'],
+                'fetched_at' => 0,
+            ]);
+        }
+        User::factory()->create(['slug' => 'hidden', 'github_login' => 'Hidden', 'is_public' => false]);
+
+        $logins = array_column($this->getJson('/api/deck')->assertOk()->json(), 'login');
+
+        $this->assertSame(['shown'], $logins);
+        // Everything seen: it deals from the whole pool again rather than coming back empty.
+        $this->assertSame(['shown'], array_column($this->getJson('/api/deck?seen=shown')->json(), 'login'));
+    }
+
     /** A generated card is a cached lookup, and deleting it must take its leftovers with it. */
     public function test_an_admin_can_delete_a_generated_card()
     {

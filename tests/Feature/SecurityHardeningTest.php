@@ -94,6 +94,9 @@ class SecurityHardeningTest extends TestCase
             ->contains(fn ($m) => is_string($m) && str_starts_with($m, 'throttle:'));
 
         $this->assertTrue($throttled('public.card.image'), 'card image capture route lost its throttle');
+        // The gallery joined this list when it left the `auth` group: it reads every claimed card
+        // and every generated one into memory before it pages them, and now anybody can ask.
+        $this->assertTrue($throttled('cards'), 'the public gallery lost its throttle');
 
         $options = collect(Route::getRoutes()->getRoutes())
             ->first(fn ($r) => $r->uri() === 'api/options');

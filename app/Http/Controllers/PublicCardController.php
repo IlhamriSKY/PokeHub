@@ -2,6 +2,7 @@
 
 namespace App\Http\Controllers;
 
+use App\Services\GithubWrapped;
 use App\Services\PublicCardLookup;
 use App\Support\Seo;
 use Illuminate\Support\Facades\Cache;
@@ -17,7 +18,13 @@ class PublicCardController extends Controller
 
         $this->recordView($slug, $found);
 
-        return Inertia::render('public-card', $found + ['seo' => $this->seo($slug, $found)]);
+        $login = (string) ($found['card']['profile']['login'] ?? $slug);
+
+        return Inertia::render('public-card', $found + [
+            'seo' => $this->seo($slug, $found),
+            // Deferred: an uncached year is a GitHub call, and the card must not wait on it.
+            'wrapped' => Inertia::defer(fn () => app(GithubWrapped::class)->current($login)),
+        ]);
     }
 
     /**

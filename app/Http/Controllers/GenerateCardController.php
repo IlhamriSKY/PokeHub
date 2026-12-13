@@ -24,9 +24,9 @@ class GenerateCardController extends Controller
 {
     public function store(Request $request, GithubCardService $svc)
     {
-        // The AI alone is allowed 120s by config, which is longer than PHP's default
-        // max_execution_time. Same headroom the dashboard's regenerate gives itself.
-        @set_time_limit((int) config('pokehub.ai.timeout', 60) + 60);
+        // The AI (after the response) is allowed its timeout plus the fallback's by config, which is
+        // longer than PHP's default max_execution_time. Same headroom the dashboard's regenerate gives itself.
+        @set_time_limit((int) config('pokehub.ai.timeout', 60) + (int) config('pokehub.ai.fallback.timeout', 0) + 60);
 
         $data = $request->validate([
             // Implicit rule, so it also rejects a missing token, and no-ops when Turnstile is off.
@@ -71,19 +71,22 @@ class GenerateCardController extends Controller
             ->withProperties(['action' => 'generate', 'login' => $login])
             ->log(($request->user()?->name ?? 'A visitor').' generated @'.$login);
 
-        // Render the share image now, while the visitor is already waiting on a GitHub fetch and an
-        // AI call. It is the og:image, and a cold one takes ~6s to produce - longer than most link
-        // scrapers wait - so the FIRST time a new card was shared anywhere it previewed as a bare
-        // title. Best effort: a failed capture must not fail the generate, since the card itself
-        // is fine and the route will render the image on demand as before.
-        try {
-            $found = app(PublicCardLookup::class)->find($login);
-            if ($found) {
-                app(CardCapture::class)->ensure($login, $found['card'], 'png');
+        // Render the share image after the response: it is the og:image, and a cold one takes ~6s
+        // - longer than most link scrapers wait - so a card shared the moment it was made used to
+        // preview as a bare title. Terminating callbacks run in the order they were registered, so
+        // when the AI text is still being written (GithubCardService::writeLore, registered first)
+        // this shoots the finished card rather than one that changes a minute later. Best effort:
+        // the route renders the image on demand if this fails.
+        app()->terminating(function () use ($login) {
+            try {
+                $found = app(PublicCardLookup::class)->find($login);
+                if ($found) {
+                    app(CardCapture::class)->ensure($login, $found['card'], 'png');
+                }
+            } catch (Throwable $e) {
+                Log::warning('og warm failed', ['login' => $login, 'error' => $e->getMessage()]);
             }
-        } catch (Throwable $e) {
-            Log::warning('og warm failed', ['login' => $login, 'error' => $e->getMessage()]);
-        }
+        });
 
         return redirect('/'.$login);
     }

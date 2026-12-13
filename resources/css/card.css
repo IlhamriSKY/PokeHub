@@ -579,3 +579,116 @@
         animation: pokehub-ambient-bottom 23s ease-in-out infinite alternate;
     }
 }
+
+/* ---------------------------------------------------------------------------
+   A card whose AI text is still being written (public-card.tsx, `pending`).
+   A light band sweeps the text half of the face; when the text lands the card
+   flashes once, like a capture clicking shut.
+   --------------------------------------------------------------------------- */
+@keyframes pokehub-scan {
+    from {
+        transform: translateY(-100%);
+    }
+    to {
+        transform: translateY(260%);
+    }
+}
+.pokehub-scan {
+    animation: pokehub-scan 1.6s ease-in-out infinite;
+}
+@keyframes pokehub-gotcha {
+    0% {
+        transform: scale(1);
+        filter: brightness(1);
+    }
+    35% {
+        transform: scale(1.04);
+        filter: brightness(1.6);
+    }
+    100% {
+        transform: scale(1);
+        filter: brightness(1);
+    }
+}
+.pokehub-gotcha {
+    animation: pokehub-gotcha 0.7s ease-out;
+}
+@media (prefers-reduced-motion: reduce) {
+    .pokehub-scan,
+    .pokehub-gotcha {
+        animation: none;
+    }
+}
+
+/* =========================================================
+   Landing: trainer marquee + card deck
+   ========================================================= */
+/* The marquee track holds the faces twice, so sliding it by half lands exactly where it began. */
+@keyframes pokehub-marquee {
+    to {
+        transform: translateX(-50%);
+    }
+}
+.pokehub-marquee {
+    animation: pokehub-marquee linear infinite;
+}
+@media (prefers-reduced-motion: reduce) {
+    .pokehub-marquee {
+        animation: none;
+    }
+}
+
+/* The light a freshly pulled card turns up in, like a pack opening. */
+@keyframes pokehub-pull-flash {
+    from {
+        opacity: 0.85;
+        transform: scale(1.04);
+    }
+    to {
+        opacity: 0;
+        transform: scale(1);
+    }
+}
+.pokehub-pull-flash {
+    background: radial-gradient(circle at 50% 40%, rgb(255 255 255 / 0.9), rgb(255 255 255 / 0) 70%);
+    animation: pokehub-pull-flash 0.6s ease-out both;
+}
+
+/* One pull of the landing deck: out to the side, then down under the pile. The card is above the
+   pile while it leaves and below it on the way back, so z-index steps over while it is out at the
+   side. Two identical copies, alternated per pull, so the next pull restarts the arc. --from and
+   --to are set per card (landing.tsx CardDeck). */
+@keyframes pokehub-throw-a {
+    0% {
+        transform: var(--from);
+        z-index: 50;
+    }
+    45% {
+        transform: translate3d(78%, -8%, 0) rotate(16deg);
+        z-index: 50;
+    }
+    55% {
+        z-index: 0;
+    }
+    100% {
+        transform: var(--to);
+        z-index: 0;
+    }
+}
+@keyframes pokehub-throw-b {
+    0% {
+        transform: var(--from);
+        z-index: 50;
+    }
+    45% {
+        transform: translate3d(78%, -8%, 0) rotate(16deg);
+        z-index: 50;
+    }
+    55% {
+        z-index: 0;
+    }
+    100% {
+        transform: var(--to);
+        z-index: 0;
+    }
+}

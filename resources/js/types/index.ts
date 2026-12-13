@@ -1,7 +1,13 @@
 import { LucideIcon } from 'lucide-react';
 
 export interface Auth {
-    user: User;
+    /**
+     * Null for a guest, and the shared prop says so on every page: HandleInertiaRequests has
+     * always sent null here. The type claimed otherwise, which is why the sidebar could not be
+     * rendered to a logged-out visitor without reading `.name` off nothing - the bug that had to
+     * be fixed before /cards could be opened up.
+     */
+    user: User | null;
     roles?: string[];
     permissions?: string[];
     is_admin?: boolean;

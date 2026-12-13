@@ -12,6 +12,18 @@ export function AppSidebar() {
 
     // Read off the URL, not the session: no second source of truth to drift.
     const adminMode = auth?.is_admin && url.startsWith('/admin');
+    const signedIn = !!auth?.user;
+
+    /*
+     * A guest sees the gallery and nothing else. /cards is public now, so this sidebar renders to
+     * people with no dashboard to go to, and offering "My card" to one of them is a link that
+     * bounces straight to the sign-in - a dead end dressed as a destination. The way in is at the
+     * bottom of the sidebar instead, where an account menu would be (NavUser).
+     */
+    const visitorNavItems: NavItem[] = [
+        ...(signedIn ? [{ title: 'My card', url: '/dashboard', icon: IdCard }] : []),
+        { title: 'Public cards', url: '/cards', icon: Search },
+    ];
 
     const mainNavItems: NavItem[] = adminMode
         ? [
@@ -21,10 +33,7 @@ export function AppSidebar() {
               { title: 'Card assets', url: '/admin/assets', icon: Images },
               { title: 'Activity log', url: '/admin/activity', icon: Activity },
           ]
-        : [
-              { title: 'My card', url: '/dashboard', icon: IdCard },
-              { title: 'Public cards', url: '/cards', icon: Search },
-          ];
+        : visitorNavItems;
 
     return (
         <Sidebar collapsible="icon" variant="inset">
@@ -32,7 +41,7 @@ export function AppSidebar() {
                 <SidebarMenu>
                     <SidebarMenuItem>
                         <SidebarMenuButton size="lg" asChild>
-                            <Link href="/dashboard" prefetch>
+                            <Link href={signedIn ? '/dashboard' : '/'} prefetch>
                                 <AppLogo />
                             </Link>
                         </SidebarMenuButton>

@@ -56,7 +56,7 @@ class DashboardController extends Controller
     {
         // The AI call alone is allowed 120s by config, which is longer than PHP's default
         // max_execution_time. Without this the worker is killed before the model replies.
-        @set_time_limit((int) config('pokehub.ai.timeout', 60) + 60);
+        @set_time_limit((int) config('pokehub.ai.timeout', 60) + (int) config('pokehub.ai.fallback.timeout', 0) + 60);
 
         // Axes are re-rolled client-side (rollAxes in card-gallery.tsx), because the legality
         // rules live in the lab's tiles and a second copy here would drift. What the server owes

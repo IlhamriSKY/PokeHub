@@ -22,7 +22,7 @@ class GithubController extends Controller
     {
         // Room for a slow AI plus the GitHub calls. Must exceed pokehub.ai.timeout, or PHP kills
         // the script before the model replies.
-        @set_time_limit((int) config('pokehub.ai.timeout', 60) + 60);
+        @set_time_limit((int) config('pokehub.ai.timeout', 60) + (int) config('pokehub.ai.fallback.timeout', 0) + 60);
 
         $login = strtolower(trim((string) $request->query('u', '')));
         if (! preg_match('/^[a-z0-9](?:[a-z0-9]|-(?=[a-z0-9])){0,38}$/', $login)) {
