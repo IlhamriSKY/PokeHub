@@ -7,8 +7,8 @@ import AppLayout from '@/layouts/app-layout';
 import { resolveOverrides, type Axes } from '@/lib/cardModel';
 import { useCardOptions } from '@/lib/options';
 import { raritiesFromOptions, rarityOf, type Profile } from '@/lib/rarities';
-import { type BreadcrumbItem } from '@/types';
-import { Head, Link, router } from '@inertiajs/react';
+import { type BreadcrumbItem, type SharedData } from '@/types';
+import { Head, Link, router, usePage } from '@inertiajs/react';
 import { Search } from 'lucide-react';
 import { useCallback, useEffect, useRef, useState } from 'react';
 
@@ -19,8 +19,11 @@ const ALL = 'all';
 
 type CardData = { profile: Profile; rarity: string; axes: Partial<Axes> };
 
-/** Same shape the landing page receives, straight from LandingController::props(). */
-type ShowcaseEntry = { login: string; name: string; why: string; profile: Profile; rarity: string; axes: Partial<Axes> };
+/**
+ * Every card in the gallery, whoever made it: a claimed account, a handle somebody generated from
+ * the home page, or one of the four on the landing page. PublicCardsController shuffles the three
+ * together, so this page has one list rather than a list plus a special case.
+ */
 type CardRow = { name: string; slug: string; github_login: string | null; card: CardData };
 
 /** The shared pager's shape, so this page and the admin tables cannot disagree about a page. */
@@ -32,7 +35,6 @@ export default function Cards({
     rarity,
     per,
     perOptions,
-    showcase = [],
 }: {
     cards: Paginated;
     q: string;
@@ -44,31 +46,16 @@ export default function Cards({
      */
     per: number | string;
     perOptions: (number | string)[];
-    showcase?: ShowcaseEntry[];
 }) {
-    /*
-     * The showcase four, wearing the same shape as everyone else so the grid, the zoom and the
-     * name link all treat them as ordinary cards. `login` is both the slug and the handle for
-     * them - their public page is /<login>, the same address the landing page links to.
-     *
-     * Last, and only on the final page: the grid runs newest first, and these four are the
-     * oldest things on the site. The server decides which page they belong to.
-     */
-    const rows: CardRow[] = [
-        ...cards.data,
-        ...showcase.map((s) => ({
-            name: s.name,
-            slug: s.login,
-            github_login: s.login,
-            card: { profile: s.profile, rarity: s.rarity, axes: s.axes },
-        })),
-    ];
+    const rows: CardRow[] = cards.data;
 
     const [term, setTerm] = useState(q);
     const [tier, setTier] = useState(rarity || ALL);
     const [size, setSize] = useState(String(per));
     const [zoom, setZoom] = useState<CardRow | null>(null);
     const closeZoom = useCallback(() => setZoom(null), []);
+    const { auth, name } = usePage<SharedData>().props;
+    const signedIn = !!auth.user;
     const { options } = useCardOptions();
     const rarities = raritiesFromOptions(options);
 
@@ -91,12 +78,13 @@ export default function Cards({
                 // No `page` either, so any change here lands on the first one. Changing the page
                 // size while on page 4 of 6 has no honest answer: the row you were looking at is
                 // on a different page now, whatever number we send.
+                //
+                // No `seed` on purpose, unlike the pager links: a new set of results is a new
+                // deal. Sending the old seed back would hold the shuffle still across a search,
+                // which is the one moment the order was never going to survive anyway.
                 { ...(term ? { q: term } : {}), ...(tier !== ALL ? { rarity: tier } : {}), per: size },
-                // Partial reload: skips recomputing the shared auth/permission props. `showcase`
-                // MUST be in the list even though it looks like a constant - it is filtered by the
-                // same query, and leaving it out meant the first page kept the four homepage cards
-                // from the initial load no matter what you typed.
-                { preserveState: true, replace: true, only: ['cards', 'q', 'rarity', 'per', 'showcase'] },
+                // Partial reload: skips recomputing the shared auth/permission props.
+                { preserveState: true, replace: true, only: ['cards', 'q', 'rarity', 'per'] },
             );
         }, 300);
 
@@ -117,7 +105,9 @@ export default function Cards({
 
     return (
         <AppLayout breadcrumbs={breadcrumbs}>
-            <Head title="Public cards" />
+            {/* Matches the server-rendered <title> in PublicCardsController's Seo block, which is
+                what a crawler reads: Inertia only rewrites this after hydration. */}
+            <Head title={`Card gallery - every ${name} card`} />
 
             <div className="flex w-full flex-col gap-5 p-4 sm:p-6">
                 <div className="flex flex-wrap items-center gap-3">
@@ -164,9 +154,15 @@ export default function Cards({
                         </SelectContent>
                     </Select>
 
-                    <span className="text-muted-foreground shrink-0 text-xs tabular-nums">
-                        {cards.total + showcase.length} card{cards.total + showcase.length === 1 ? '' : 's'}
-                    </span>
+                    {/* Signed in only. A running total is a stat, and it is the wrong note for
+                        the visitor this page is now mostly for: they followed a link that promised
+                        other people are already in here, and the cards themselves answer that
+                        better than a number does - especially a number that reads as small. */}
+                    {signedIn && (
+                        <span className="text-muted-foreground shrink-0 text-xs tabular-nums">
+                            {cards.total} card{cards.total === 1 ? '' : 's'}
+                        </span>
+                    )}
                 </div>
 
                 {rows.length === 0 ? (
@@ -198,8 +194,12 @@ export default function Cards({
 
                 {/* The same pager the admin tables use. This page had its own, which is how the
                     two drifted into different type sizes, different hit areas and one of them
-                    rendering Laravel's raw `&laquo;` label as markup. */}
-                <Pagination page={cards} only={['cards', 'q', 'rarity', 'showcase']} />
+                    rendering Laravel's raw `&laquo;` label as markup.
+
+                    It follows the URLs the paginator built, and those carry the shuffle seed - so
+                    page 2 is the second slice of the order page 1 showed, not a fresh deal that
+                    would show some cards twice and others never. */}
+                <Pagination page={cards} only={['cards', 'q', 'rarity']} summary={signedIn} />
             </div>
 
             {zoom && (

@@ -11,6 +11,7 @@ use App\Http\Controllers\LandingController;
 use App\Http\Controllers\PublicCardController;
 use App\Http\Controllers\PublicCardsController;
 use App\Http\Controllers\SeoFilesController;
+use App\Http\Controllers\WrappedController;
 use App\Http\Middleware\HandleInertiaRequests;
 use Illuminate\Cookie\Middleware\AddQueuedCookiesToResponse;
 use Illuminate\Cookie\Middleware\EncryptCookies;
@@ -56,6 +57,11 @@ $stateless = [
 Route::get('api/github', [GithubController::class, 'show'])->middleware('throttle:30,1');
 // Throttled like every other public endpoint, since this dumps the whole enabled asset table and
 // a browser cache does nothing to a client that ignores it.
+// The landing's endless card deck: public cards only, no session (LandingController::deck).
+Route::get('api/deck', [LandingController::class, 'deck'])
+    ->middleware('throttle:60,1')
+    ->withoutMiddleware($stateless);
+
 Route::get('api/options', [OptionsController::class, 'index'])
     ->middleware('throttle:60,1')
     ->withoutMiddleware($stateless);
@@ -76,6 +82,22 @@ Route::post('generate', [GenerateCardController::class, 'store'])
     ->middleware('throttle:card-generate')
     ->name('card.generate');
 
+/*
+ * The gallery, open to the same logged-out visitor as the search box above it. It used to sit in
+ * the `auth` group, which made the landing page's own argument - do not ask for an account before
+ * anyone has seen a card - stop one click short of the place the cards actually are.
+ *
+ * Throttled like every other public endpoint, and for a heavier reason than most: this builds the
+ * whole list in memory, every claimed card plus every generated one, before it pages it.
+ *
+ * Keeps its session, unlike the cached routes above: the sidebar still greets whoever IS signed
+ * in. The shuffle seed rides in the query string rather than in that session, so a visitor's
+ * order is their URL's business and nothing here writes a row to read it back.
+ */
+Route::get('cards', [PublicCardsController::class, 'index'])
+    ->middleware('throttle:60,1')
+    ->name('cards');
+
 // Above the catch-all slug routes at the bottom of this file: `{slug}` matches "sitemap" and
 // "robots" happily, so registering these later would hand them to the card lookup.
 Route::get('sitemap.xml', [SeoFilesController::class, 'sitemap'])->name('sitemap');
@@ -90,8 +112,6 @@ Route::middleware(['auth'])->group(function () {
     Route::post('dashboard/card/regenerate', [DashboardController::class, 'regenerate'])
         ->middleware('throttle:card-regen')
         ->name('dashboard.card.regenerate');
-
-    Route::get('cards', [PublicCardsController::class, 'index'])->name('cards');
 });
 
 // /admin serves the login screen to guests rather than bouncing them, so it has to stay one
@@ -166,6 +186,29 @@ Route::get('{slug}.{format}', [CardImageController::class, 'show'])
     ->where('slug', '[A-Za-z0-9][A-Za-z0-9-]*')
     ->where('format', 'gif|svg|png')
     ->name('public.card.image');
+
+// A card's year: `/torvalds/2026`, and its two downloads. Two and three segments, so neither can
+// collide with the single-segment slug routes; any earlier route with the same shape wins anyway.
+// The image is throttled like the card's own, and for the same reason: a miss wakes Chromium.
+Route::get('{slug}/{year}', [WrappedController::class, 'show'])
+    ->middleware('throttle:30,1')
+    ->where(['slug' => '[A-Za-z0-9][A-Za-z0-9-]*', 'year' => '20[0-9]{2}'])
+    ->name('wrapped');
+$wrappedFile = ['slug' => '[A-Za-z0-9][A-Za-z0-9-]*', 'year' => '20[0-9]{2}', 'layout' => 'story|wide|og'];
+Route::get('{slug}/{year}/{layout}.png', [WrappedController::class, 'image'])
+    ->defaults('format', 'png')
+    ->middleware('throttle:10,1')
+    ->withoutMiddleware($stateless)
+    ->where($wrappedFile)
+    ->name('wrapped.image');
+// Polled while it renders (202 + progress every few seconds), hence the looser limit. The render
+// itself is capped server-wide by CardCapture, not by this.
+Route::get('{slug}/{year}/{layout}.mp4', [WrappedController::class, 'image'])
+    ->defaults('format', 'mp4')
+    ->middleware('throttle:30,1')
+    ->withoutMiddleware($stateless)
+    ->where(['layout' => 'story'] + $wrappedFile)
+    ->name('wrapped.video');
 
 Route::get('{slug}', [PublicCardController::class, 'show'])
     ->where('slug', '[A-Za-z0-9][A-Za-z0-9-]*')

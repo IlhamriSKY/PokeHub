@@ -26,6 +26,14 @@ return [
         // to return the card JSON. The skeleton on the card covers the wait; a too-low
         // value here is the usual cause of "AI request failed". Tune via env.
         'timeout' => (int) env('POKEHUB_AI_TIMEOUT', 120),
+        // Asked when the main endpoint fails, times out or returns no usable card. The two
+        // timeouts together must stay under php-fpm's request_terminate_timeout (200 s).
+        'fallback' => [
+            'base_url' => env('POKEHUB_AI_FALLBACK_BASE', ''),
+            'model' => env('POKEHUB_AI_FALLBACK_MODEL', ''),
+            'key' => env('POKEHUB_AI_FALLBACK_KEY', ''),
+            'timeout' => (int) env('POKEHUB_AI_FALLBACK_TIMEOUT', 100),
+        ],
     ],
 
     // How many times ONE account may regenerate its card per rolling 24h. This is a cost control,

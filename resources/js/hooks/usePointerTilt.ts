@@ -293,7 +293,10 @@ export function usePointerTilt<T extends HTMLElement>(idle?: { index: number; co
                 // A real pointer always wins, and so does the handset's own tilt: both are someone
                 // actually moving the card, and their handlers own it while they are there. No
                 // onLeave here - whoever is driving has already written this frame.
-                if (hovered || tilting()) {
+                // A finger counts too: a drag that turns into a scroll cancels the pointer (so
+                // `hovered` drops) while touchmove keeps painting, and the sweep wrote over it
+                // every other frame - that alternation is the flicker on the landing cards.
+                if (hovered || tilting() || Date.now() - touchedAt < TOUCH_HOLD_MS) {
                     animating = false;
 
                     return;

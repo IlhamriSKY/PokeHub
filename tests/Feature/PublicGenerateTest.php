@@ -358,4 +358,56 @@ class PublicGenerateTest extends TestCase
         // Same login, same card - the pick is a hash, not a roll of the dice.
         $this->assertSame($service->axesFor('torvalds'), $service->axesFor('TORVALDS'));
     }
+
+    /**
+     * The search box answers on GitHub's time, not the AI's: the card row is written first and
+     * marked pending, and the completion runs after the response (the test kernel runs those
+     * terminating callbacks once the request is done, like FPM does).
+     */
+    public function test_a_new_card_opens_first_and_gets_its_ai_text_after_the_response()
+    {
+        config([
+            'pokehub.ai.enabled' => true,
+            'pokehub.ai.key' => 'test',
+            'pokehub.ai.base_url' => 'https://ai.test/v1',
+            'pokehub.github_token' => '',
+        ]);
+        $lore = ['species' => 'Kernel Coder', 'flavor' => 'Writes kernels before breakfast.', 'effect' => 'Draw a card.', 'attacks' => []];
+        Http::fake([
+            'api.github.com/users/octocat' => Http::response(['login' => 'octocat', 'name' => 'The Octocat', 'created_at' => '2011-01-25T18:44:36Z']),
+            'api.github.com/users/octocat/repos*' => Http::response([]),
+            'api.github.com/users/octocat/orgs' => Http::response([]),
+            'api.github.com/repos/octocat/octocat/readme' => Http::response([], 404),
+            'ai.test/*' => Http::response(['choices' => [['message' => ['content' => json_encode($lore)]]]]),
+        ]);
+
+        // Capture what the row looked like while the request itself was still running.
+        $seen = null;
+        $this->app->terminating(function () use (&$seen) {
+            $seen ??= Profile::find('octocat')?->card_json;
+        });
+
+        $this->post('/generate', ['login' => 'octocat'])->assertRedirect('/octocat');
+
+        // Registered before the request, so it ran before writeLore: the card existed, text pending.
+        $this->assertNull($seen['ai']);
+        $this->assertArrayHasKey('pending', $seen);
+
+        $card = Profile::find('octocat')->card_json;
+        $this->assertSame('Writes kernels before breakfast.', $card['ai']['flavor']);
+        $this->assertArrayNotHasKey('pending', $card);
+        $this->assertNotEmpty($card['rarity']);
+    }
+
+    public function test_a_pending_card_says_so_until_it_is_written_or_given_up_on()
+    {
+        $row = $this->cached('octocat');
+
+        $row->update(['card_json' => ['ai' => null, 'pending' => time()]]);
+        $this->get('/octocat')->assertInertia(fn ($page) => $page->where('pending', true));
+
+        // A completion that died must not leave the card shimmering forever.
+        $row->update(['card_json' => ['ai' => null, 'pending' => time() - 600]]);
+        $this->get('/octocat')->assertInertia(fn ($page) => $page->where('pending', false));
+    }
 }

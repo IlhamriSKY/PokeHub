@@ -44,7 +44,14 @@ class SeoFilesController extends Controller
     public function sitemap()
     {
         $urls = array_merge(
-            [['loc' => url('/'), 'lastmod' => null, 'priority' => '1.0', 'changefreq' => 'daily']],
+            [
+                ['loc' => url('/'), 'lastmod' => null, 'priority' => '1.0', 'changefreq' => 'daily'],
+                // The gallery, listed above the cards themselves: it is the one page that links to
+                // all of them, and a crawler that finds it finds the rest. Never with a ?seed on
+                // it - that is a different deal of the same cards, and the page says so with its
+                // canonical.
+                ['loc' => url('/cards'), 'lastmod' => null, 'priority' => '0.9', 'changefreq' => 'daily'],
+            ],
             array_map(fn (array $c) => $c + ['priority' => '0.8', 'changefreq' => 'weekly'], $this->publicCards()),
         );
 
@@ -83,7 +90,6 @@ class SeoFilesController extends Controller
             'Disallow: /admin',
             'Disallow: /settings',
             'Disallow: /login',
-            'Disallow: /cards',
             'Disallow: /auth/',
             'Disallow: /api/',
             'Disallow: /*.gif$',
@@ -122,12 +128,15 @@ class SeoFilesController extends Controller
             '- Rarity is scored from all of the above together',
             '- The species name, flavour text and both attacks are written by an LLM',
             '',
-            'Signing in is GitHub OAuth for identity only. Repository access is never requested,',
-            'and only public profile data is read.',
+            'Nothing here needs an account. Looking a handle up, opening a card and browsing the',
+            'gallery are all open. Signing in is GitHub OAuth for identity only, and only claims',
+            'your own handle: repository access is never requested, and only public profile data',
+            'is read.',
             '',
             '## URLs',
             '',
             '- '.url('/').' - landing page, with four example cards',
+            '- '.url('/cards').' - every public card, searchable by name or handle and filterable by rarity',
             '- '.url('/{username}').' - one person\'s public card page',
             '- '.url('/{username}.png').' - that card as a still image (link previews)',
             '- '.url('/{username}.svg').' - that card as a still image (README embed)',

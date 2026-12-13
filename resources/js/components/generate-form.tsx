@@ -11,8 +11,8 @@ import { type FormEvent } from 'react';
  * The home page's search box: any GitHub handle, no account required.
  *
  * One endpoint covers both halves of the flow, because only the server knows whether the card
- * already exists. A handle someone has searched before comes back instantly; a new one waits on
- * the AI, which is what WaitLine is here for.
+ * already exists. A handle someone has searched before comes back instantly; a new one waits only
+ * on GitHub, since the AI text is written after the card page has opened (WaitLine covers both).
  *
  * @see App\Http\Controllers\GenerateCardController
  */
@@ -96,7 +96,7 @@ export default function GenerateForm() {
 
             <p className="text-muted-foreground mt-3 text-xs text-pretty">
                 {processing
-                    ? 'First card for this handle. The AI writes the flavour text and both attacks, which takes up to two minutes.'
+                    ? 'Reading the GitHub profile. The card opens in a few seconds; its flavour text is written while you look at it.'
                     : 'No sign-in needed. Already searched by someone else? You get that card instantly.'}
             </p>
         </form>

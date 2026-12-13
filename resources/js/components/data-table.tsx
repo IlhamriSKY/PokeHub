@@ -147,7 +147,20 @@ function PagerShell({ summary, children }: { summary: ReactNode; children: React
 /** Strip Laravel's entity arrows; the icons below replace them. */
 const cleanLabel = (raw: string) => raw.replace(/&laquo;|&raquo;|«|»|‹|›/g, '').trim();
 
-export function Pagination({ page, only }: { page: Paginated<unknown>; only?: string[] }) {
+export function Pagination({
+    page,
+    only,
+    /**
+     * "1-40 of 178", which every table here wants and the public gallery does not: a row count is
+     * what you read while working through a list, and the gallery is not a list anyone is working
+     * through. Off, the page numbers still say where you are.
+     */
+    summary = true,
+}: {
+    page: Paginated<unknown>;
+    only?: string[];
+    summary?: boolean;
+}) {
     if (page.links.length <= 3) return null;
 
     const go = (url: string | null) => () => {
@@ -158,9 +171,11 @@ export function Pagination({ page, only }: { page: Paginated<unknown>; only?: st
     return (
         <PagerShell
             summary={
-                <>
-                    {page.from ?? 0}–{page.to ?? 0} of {page.total}
-                </>
+                summary ? (
+                    <>
+                        {page.from ?? 0}–{page.to ?? 0} of {page.total}
+                    </>
+                ) : null
             }
         >
             {page.links.map((l, i) => {

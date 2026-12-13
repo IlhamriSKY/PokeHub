@@ -2,11 +2,14 @@
 
 namespace App\Services;
 
+use Illuminate\Contracts\Cache\Lock;
 use Illuminate\Support\Facades\Cache;
+use Illuminate\Support\Facades\Log;
 use Illuminate\Support\Facades\Storage;
 use RuntimeException;
 use Symfony\Component\Process\ExecutableFinder;
 use Symfony\Component\Process\Process;
+use Throwable;
 
 /**
  * The card as an embeddable image, screenshotted from the real card page.
@@ -60,6 +63,15 @@ class CardCapture
      * @var string[]
      */
     public const FORMATS = ['gif', 'svg', 'png'];
+
+    /**
+     * Wrapped image sizes in px: `story` is the 9:16 Instagram/WhatsApp story, `wide` the 1.91:1
+     * README embed, and `og` the same size laid out to be read as a link-preview thumbnail.
+     */
+    public const WRAPPED = ['story' => [1080, 1920], 'wide' => [1200, 630], 'og' => [1200, 630]];
+
+    /** Story videos rendering at once, server-wide. Each is a Chromium plus an ffmpeg. */
+    private const VIDEO_SLOTS = 2;
 
     /** Hex digits of the hash in a filename. forget() matches on exactly this many. */
     private const STAMP_LEN = 12;
@@ -122,16 +134,139 @@ class CardCapture
     }
 
     /**
+     * A Wrapped frame as a PNG: the `/{slug}/{year}?frame=` page, shot at exactly the frame's size.
+     *
+     * Same cache-and-lock shape as ensure(), keyed on the card, the year's stats AND the theme, so
+     * a running year re-renders when its numbers move and not before. The superseded file for the
+     * same variant is deleted on the way out, since a running year would otherwise leave one behind
+     * every time the stats refresh.
+     */
+    public function ensureWrapped(string $slug, int $year, string $layout, string $theme, string $mode, array $data): string
+    {
+        [$w, $h] = self::WRAPPED[$layout];
+        $path = $this->wrappedPath($slug, $year, "{$layout}-{$theme}-{$mode}", $data, 'png');
+        if (is_file($path)) {
+            return $path;
+        }
+        $url = $this->wrappedUrl($slug, $year, $layout, $theme, $mode);
+
+        return Cache::lock('wrapped-capture:'.basename($path), 200)->block(60, function () use ($path, $url, $w, $h, $layout) {
+            if (! is_file($path)) {
+                $this->run(['scripts/capture-wrapped.mjs', $url, $path, (string) $w, (string) $h], $path);
+                // Everything but the story ends up as a link preview, under WhatsApp's size limit.
+                if ($layout !== 'story') {
+                    $this->palettise($path);
+                }
+                $this->dropStale($path);
+            }
+
+            return $path;
+        });
+    }
+
+    /**
+     * The story as an MP4: `[path, 100]` once it exists, `[null, progress]` while it is made.
+     *
+     * A render takes a minute or more - every frame is a full Chromium paint - which is past what a
+     * request may hold open behind Cloudflare. So it never runs inside the request: it is started
+     * after the response has gone (`terminating` runs after fastcgi_finish_request, and FPM does
+     * not time out a finished request) and the page polls this until the file appears.
+     *
+     * One render per variant (the lock), and at most VIDEO_SLOTS on the whole server, since each
+     * holds a Chromium and an ffmpeg. A request that finds no free slot reports 0 and starts
+     * nothing; the next poll tries again.
+     *
+     * @return array{0: ?string, 1: int}
+     */
+    public function wrappedVideo(string $slug, int $year, string $theme, string $mode, array $data): array
+    {
+        $path = $this->wrappedPath($slug, $year, "story-{$theme}-{$mode}", $data, 'mp4');
+        if (is_file($path)) {
+            return [$path, 100];
+        }
+
+        $lock = Cache::lock('wrapped-video:'.basename($path), 900);
+        if ($lock->get()) {
+            $slot = $this->videoSlot();
+            if ($slot === null) {
+                $lock->release();
+
+                return [null, 0];
+            }
+            $url = $this->wrappedUrl($slug, $year, 'story', $theme, $mode).'&video=1';
+            app()->terminating(function () use ($lock, $slot, $path, $url) {
+                try {
+                    $this->run(['scripts/capture-wrapped.mjs', $url, $path, '1080', '1920', '--video'], $path, 840);
+                    $this->dropStale($path);
+                } catch (Throwable $e) {
+                    Log::warning('wrapped video failed', ['path' => basename($path), 'error' => $e->getMessage()]);
+                } finally {
+                    @unlink($path.'.progress');
+                    $slot->release();
+                    $lock->release();
+                }
+            });
+        }
+
+        return [null, (int) @file_get_contents($path.'.progress')];
+    }
+
+    private function videoSlot(): ?Lock
+    {
+        foreach (range(1, self::VIDEO_SLOTS) as $i) {
+            $slot = Cache::lock("wrapped-video-slot:{$i}", 900);
+            if ($slot->get()) {
+                return $slot;
+            }
+        }
+
+        return null;
+    }
+
+    /** Built from APP_URL for the reason ensure() gives. */
+    private function wrappedUrl(string $slug, int $year, string $layout, string $theme, string $mode): string
+    {
+        return rtrim((string) config('app.url'), '/')."/{$slug}/{$year}?frame={$layout}&theme={$theme}&mode={$mode}";
+    }
+
+    /** `cards/wrapped/{slug}-{year}-{variant}-{stamp}.{ext}`; the stamp covers card and stats. */
+    private function wrappedPath(string $slug, int $year, string $variant, array $data, string $ext): string
+    {
+        $stamp = substr(md5(json_encode($data)), 0, self::STAMP_LEN);
+        $path = Storage::disk('local')->path("cards/wrapped/{$slug}-{$year}-{$variant}-{$stamp}.{$ext}");
+        if (! is_dir(dirname($path))) {
+            mkdir(dirname($path), 0755, true);
+        }
+
+        return $path;
+    }
+
+    /** Delete the other stamps of the file just written: older numbers of the same variant. */
+    private function dropStale(string $path): void
+    {
+        $ext = pathinfo($path, PATHINFO_EXTENSION);
+        $prefix = substr($path, 0, -(self::STAMP_LEN + strlen($ext) + 1));
+        foreach (glob($prefix.str_repeat('[0-9a-f]', self::STAMP_LEN).'.'.$ext) ?: [] as $old) {
+            if ($old !== $path) {
+                @unlink($old);
+            }
+        }
+    }
+
+    /**
      * Drop every cached capture for a slug, so the next request re-renders. Returns the count.
      *
      * The hash is matched digit by digit rather than with a bare `*`, because slugs may contain
      * the same hyphen that joins the hash: `{$slug}-*.*` would also sweep up `/foo-bar`'s files
-     * whenever `/foo` was forgotten.
+     * whenever `/foo` was forgotten. Wrapped files spell out year and layout for the same reason.
      */
     public function forget(string $slug): int
     {
         $hex = str_repeat('[0-9a-f]', self::STAMP_LEN);
         $files = glob(Storage::disk('local')->path("cards/{$slug}-{$hex}.*")) ?: [];
+        foreach (array_keys(self::WRAPPED) as $layout) {
+            array_push($files, ...(glob(Storage::disk('local')->path("cards/wrapped/{$slug}-[0-9][0-9][0-9][0-9]-{$layout}-*-{$hex}.*")) ?: []));
+        }
         foreach ($files as $f) {
             @unlink($f);
         }
@@ -182,20 +317,30 @@ class CardCapture
         // The animated format is the only one that has to stay small; the stills are downloads.
         $width = str_ends_with($outPath, '.gif') ? self::WIDTH : self::STILL_WIDTH;
 
-        $proc = new Process(
-            [$this->node, base_path('scripts/capture-card.mjs'), $url, $outPath, (string) self::FRAMES, (string) $width, (string) self::DELAY_MS],
-            base_path()
-        );
-        // A cold Chromium start plus 24 paints is not fast; well under this, but not fast.
-        $proc->setTimeout(180);
+        $this->run(['scripts/capture-card.mjs', $url, $outPath, (string) self::FRAMES, (string) $width, (string) self::DELAY_MS], $outPath);
+
+        if (str_ends_with($outPath, '.png')) {
+            $this->palettise($outPath);
+        }
+    }
+
+    /**
+     * Run one of the Node capture scripts, which write `$outPath` only when they succeed.
+     *
+     * @param  string[]  $args  script path relative to the project root, then its arguments
+     *
+     * @throws RuntimeException when Chromium is missing or the page never renders
+     */
+    private function run(array $args, string $outPath, int $timeout = 180): void
+    {
+        $args[0] = base_path($args[0]);
+        $proc = new Process([$this->node, ...$args], base_path());
+        // A cold Chromium start plus 24 paints is not fast; well under 180s, but not fast.
+        $proc->setTimeout($timeout);
         $proc->run();
 
         if (! $proc->isSuccessful() || ! is_file($outPath)) {
             throw new RuntimeException('capture failed: '.trim($proc->getErrorOutput() ?: $proc->getOutput()));
-        }
-
-        if (str_ends_with($outPath, '.png')) {
-            $this->palettise($outPath);
         }
     }
 }

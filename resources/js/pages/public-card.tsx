@@ -2,14 +2,18 @@ import AppLogoIcon from '@/components/app-logo-icon';
 import { CardZoom } from '@/components/card-zoom';
 import LinePokeball from '@/components/line-pokeball';
 import { PokeCard } from '@/components/PokeCard';
+import { ShareLinks } from '@/components/share-links';
 import { Button } from '@/components/ui/button';
+import WaitLine from '@/components/wait-line';
+import { month, num, powerLevel, type WrappedStats } from '@/components/wrapped-frame';
+import { StoryPhone } from '@/components/wrapped-preview';
 import { autoDualType, resolveOverrides, type Axes } from '@/lib/cardModel';
 import { useCardOptions } from '@/lib/options';
 import { langType, raritiesFromOptions, rarityOf, typeColor, type Profile } from '@/lib/rarities';
 import { type SharedData } from '@/types';
-import { Head, Link, usePage } from '@inertiajs/react';
-import { ArrowRight, Check, Download, Link2, Loader2, MapPin } from 'lucide-react';
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { Deferred, Head, Link, router, usePage } from '@inertiajs/react';
+import { ArrowRight, CalendarDays, Check, Download, Link2, Loader2, MapPin } from 'lucide-react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 
 type CardData = { profile: Profile; rarity: string; axes: Axes };
 
@@ -23,45 +27,6 @@ function GithubMark() {
         </svg>
     );
 }
-
-/**
- * Where a card can be shared.
- *
- * Plain intent URLs rather than platform SDKs: nothing to load, no third-party script, and they
- * still work with trackers blocked. The marks are inline paths for the same reason GithubMark is.
- */
-const SHARE: { key: string; label: string; href: (url: string, text: string) => string; path: string }[] = [
-    {
-        key: 'x',
-        label: 'X',
-        href: (u, t) => `https://x.com/intent/tweet?text=${t}&url=${u}`,
-        path: 'M18.244 2.25h3.308l-7.227 8.26 8.502 11.24H16.17l-5.214-6.817L4.99 21.75H1.68l7.73-8.835L1.254 2.25H8.08l4.713 6.231zm-1.161 17.52h1.833L7.084 4.126H5.117z',
-    },
-    {
-        key: 'facebook',
-        label: 'Facebook',
-        href: (u) => `https://www.facebook.com/sharer/sharer.php?u=${u}`,
-        path: 'M24 12.073c0-6.627-5.373-12-12-12s-12 5.373-12 12c0 5.99 4.388 10.954 10.125 11.854v-8.385H7.078v-3.47h3.047V9.43c0-3.007 1.792-4.669 4.533-4.669 1.312 0 2.686.235 2.686.235v2.953H15.83c-1.491 0-1.956.925-1.956 1.874v2.25h3.328l-.532 3.47h-2.796v8.385C19.612 23.027 24 18.062 24 12.073z',
-    },
-    {
-        key: 'linkedin',
-        label: 'LinkedIn',
-        href: (u) => `https://www.linkedin.com/sharing/share-offsite/?url=${u}`,
-        path: 'M20.447 20.452h-3.554v-5.569c0-1.328-.027-3.037-1.852-3.037-1.853 0-2.136 1.445-2.136 2.939v5.667H9.351V9h3.414v1.561h.046c.477-.9 1.637-1.85 3.37-1.85 3.601 0 4.267 2.37 4.267 5.455v6.286zM5.337 7.433a2.062 2.062 0 0 1-2.063-2.065 2.064 2.064 0 1 1 2.063 2.065zm1.782 13.019H3.555V9h3.564v11.452zM22.225 0H1.771C.792 0 0 .774 0 1.729v20.542C0 23.227.792 24 1.771 24h20.451C23.2 24 24 23.227 24 22.271V1.729C24 .774 23.2 0 22.222 0h.003z',
-    },
-    {
-        key: 'whatsapp',
-        label: 'WhatsApp',
-        href: (u, t) => `https://api.whatsapp.com/send?text=${t}%20${u}`,
-        path: 'M17.472 14.382c-.297-.149-1.758-.867-2.03-.967-.273-.099-.471-.148-.67.15-.197.297-.767.966-.94 1.164-.173.199-.347.223-.644.075-.297-.15-1.255-.463-2.39-1.475-.883-.788-1.48-1.761-1.653-2.059-.173-.297-.018-.458.13-.606.134-.133.298-.347.446-.52.149-.174.198-.298.298-.497.099-.198.05-.371-.025-.52-.075-.149-.669-1.612-.916-2.207-.242-.579-.487-.5-.669-.51-.173-.008-.371-.01-.57-.01-.198 0-.52.074-.792.372-.272.297-1.04 1.016-1.04 2.479 0 1.462 1.065 2.875 1.213 3.074.149.198 2.096 3.2 5.077 4.487.709.306 1.262.489 1.694.625.712.227 1.36.195 1.871.118.571-.085 1.758-.719 2.006-1.413.248-.694.248-1.289.173-1.413-.074-.124-.272-.198-.57-.347m-5.421 7.403h-.004a9.87 9.87 0 0 1-5.031-1.378l-.361-.214-3.741.982.998-3.648-.235-.374a9.86 9.86 0 0 1-1.51-5.26c.001-5.45 4.436-9.884 9.888-9.884 2.64 0 5.122 1.03 6.988 2.898a9.825 9.825 0 0 1 2.893 6.994c-.003 5.45-4.437 9.884-9.885 9.884m8.413-18.297A11.815 11.815 0 0 0 12.05 0C5.495 0 .16 5.335.157 11.892c0 2.096.547 4.142 1.588 5.945L.057 24l6.305-1.654a11.882 11.882 0 0 0 5.683 1.448h.005c6.554 0 11.89-5.335 11.893-11.893a11.821 11.821 0 0 0-3.48-8.413Z',
-    },
-    {
-        key: 'telegram',
-        label: 'Telegram',
-        href: (u, t) => `https://t.me/share/url?url=${u}&text=${t}`,
-        path: 'M11.944 0A12 12 0 0 0 0 12a12 12 0 0 0 12 12 12 12 0 0 0 12-12A12 12 0 0 0 12 0a12 12 0 0 0-.056 0zm4.962 7.224c.1-.002.321.023.465.14a.506.506 0 0 1 .171.325c.016.093.036.306.02.472-.18 1.898-.962 6.502-1.36 8.627-.168.9-.499 1.201-.82 1.23-.696.065-1.225-.46-1.9-.902-1.056-.693-1.653-1.124-2.678-1.8-1.185-.78-.417-1.21.258-1.91.177-.184 3.247-2.977 3.307-3.23.007-.032.014-.15-.056-.212s-.174-.041-.249-.024c-.106.024-1.793 1.14-5.061 3.345-.48.33-.913.49-1.302.48-.428-.008-1.252-.241-1.865-.44-.752-.245-1.349-.374-1.297-.789.027-.216.325-.437.893-.663 3.498-1.524 5.83-2.529 6.998-3.014 3.332-1.386 4.025-1.627 4.476-1.635z',
-    },
-];
 
 /** A stat plate, outlined in the card's energy colour so the row reads as one set. */
 function Stat({ label, value, accent, icon, className }: { label: string; value: string; accent: string; icon?: string; className?: string }) {
@@ -111,7 +76,53 @@ function ctaFor(signedIn: boolean, mine: boolean, login: string) {
           };
 }
 
-export default function PublicCard({ owner, card }: { owner: { name: string; slug: string; avatar: string | null }; card: CardData }) {
+/**
+ * Shown beside a card whose AI text is still being written. The card itself is already real -
+ * stats, element, rarity, foil - so this says what is left rather than asking anyone to wait blind.
+ */
+function Writing({ login, rarity, accent }: { login: string; rarity: string; accent: string }) {
+    const steps: [string, boolean][] = [
+        ['GitHub profile read', true],
+        [`Rarity rolled: ${rarity}`, true],
+        ['Writing the Pokédex entry and two attacks', false],
+    ];
+
+    return (
+        <div
+            role="status"
+            className="bg-muted/40 rounded-lg border p-3 text-left"
+            style={{ borderColor: `color-mix(in oklab, ${accent} 45%, transparent)` }}
+        >
+            <p className="flex items-center gap-2 text-sm font-semibold">
+                <LinePokeball decorative={false} size="size-5" strokeWidth={5} tilt="14deg" />
+                <WaitLine />
+            </p>
+            <ul className="text-muted-foreground mt-2 space-y-1 text-xs">
+                {steps.map(([label, done]) => (
+                    <li key={label} className="flex items-center gap-2">
+                        {done ? <Check className="h-3.5 w-3.5 text-emerald-500" /> : <Loader2 className="h-3.5 w-3.5 animate-spin" />}
+                        {label}
+                    </li>
+                ))}
+            </ul>
+            <p className="text-muted-foreground mt-2 text-xs">The card is ready to use; @{login}'s flavour text lands here in a minute or so.</p>
+        </div>
+    );
+}
+
+export default function PublicCard({
+    owner,
+    card,
+    pending = false,
+    wrapped,
+}: {
+    owner: { name: string; slug: string; avatar: string | null };
+    card: CardData;
+    /** Its AI text is still being written; see GithubCardService::writeLore. */
+    pending?: boolean;
+    /** This year on GitHub, deferred so the card never waits on it (PublicCardController::show). */
+    wrapped?: { year: number; stats: WrappedStats } | null;
+}) {
     const { auth } = usePage<SharedData>().props;
     const { options } = useCardOptions();
     const rarity = rarityOf(raritiesFromOptions(options), card.rarity);
@@ -119,6 +130,18 @@ export default function PublicCard({ owner, card }: { owner: { name: string; slu
     const overrides = useMemo(() => resolveOverrides(options, card.axes, rarity), [options, card.axes, rarity]);
 
     const [zoomed, setZoomed] = useState(false);
+
+    // Poll while the AI writes, and flash the card once when its text arrives.
+    const [justLanded, setJustLanded] = useState(false);
+    const wasPending = useRef(pending);
+    useEffect(() => {
+        if (wasPending.current && !pending) setJustLanded(true);
+        wasPending.current = pending;
+        if (!pending) return;
+        const id = setInterval(() => router.reload({ only: ['card', 'pending'] }), 3000);
+
+        return () => clearInterval(id);
+    }, [pending]);
     const closeZoom = useCallback(() => setZoomed(false), []);
     const [copied, setCopied] = useState(false);
     const [saving, setSaving] = useState(false);
@@ -181,8 +204,10 @@ export default function PublicCard({ owner, card }: { owner: { name: string; slu
      * purpose - it is a warm-up, and the throttle refusing it is not something to report.
      */
     useEffect(() => {
+        // Not while the AI is still writing: that image would be stale a minute later.
+        if (pending) return;
         fetch(`/${owner.slug}.png`, { method: 'HEAD' }).catch(() => {});
-    }, [owner.slug]);
+    }, [owner.slug, pending]);
 
     const savePng = async () => {
         setSaving(true);
@@ -262,7 +287,18 @@ export default function PublicCard({ owner, card }: { owner: { name: string; slu
                                 aria-label="View card full size"
                                 className="animate-pop focus-visible:ring-ring mx-auto w-full cursor-zoom-in rounded-xl transition-transform duration-300 hover:-translate-y-2 focus-visible:ring-1 focus-visible:outline-none sm:max-w-[224px]"
                             >
-                                <PokeCard profile={profile} rarity={rarity} {...overrides} />
+                                <div className={`relative ${justLanded ? 'pokehub-gotcha' : ''}`}>
+                                    <PokeCard profile={profile} rarity={rarity} {...overrides} />
+                                    {pending && (
+                                        // Over the text half of the face, where the AI's words will go.
+                                        <span
+                                            aria-hidden="true"
+                                            className="pointer-events-none absolute inset-x-[6%] top-[55%] bottom-[8%] overflow-hidden rounded-md"
+                                        >
+                                            <span className="pokehub-scan absolute inset-x-0 h-1/3 bg-gradient-to-b from-transparent via-white/45 to-transparent" />
+                                        </span>
+                                    )}
+                                </div>
                             </button>
 
                             {/* The rarity is not repeated here: the card prints its own symbol and
@@ -282,6 +318,7 @@ export default function PublicCard({ owner, card }: { owner: { name: string; slu
                                     <span className="text-muted-foreground mt-0.5 block text-sm">@{profile.login}</span>
                                 </div>
 
+                                {pending && <Writing login={profile.login} rarity={rarity.label} accent={accent} />}
                                 {profile.ai?.species && (
                                     <p className="text-base font-semibold" style={{ color: accent }}>
                                         {profile.ai.species}
@@ -331,25 +368,64 @@ export default function PublicCard({ owner, card }: { owner: { name: string; slu
                                     are three separate actions, these are one action five ways. */}
                                 <div className="flex flex-wrap items-center justify-center gap-1.5 sm:justify-start">
                                     <span className="text-muted-foreground mr-0.5 text-xs">Share</span>
-                                    {SHARE.map((s) => (
-                                        <a
-                                            key={s.key}
-                                            href={s.href(shareUrl, shareText)}
-                                            target="_blank"
-                                            rel="noreferrer"
-                                            aria-label={`Share on ${s.label}`}
-                                            title={s.label}
-                                            className="text-muted-foreground hover:text-foreground hover:bg-muted rounded-md border p-1.5 transition-colors"
-                                        >
-                                            <svg viewBox="0 0 24 24" className="h-3.5 w-3.5" fill="currentColor" aria-hidden="true">
-                                                <path d={s.path} />
-                                            </svg>
-                                        </a>
-                                    ))}
+                                    <ShareLinks url={shareUrl} text={shareText} />
                                 </div>
                             </div>
                         </div>
                     </div>
+
+                    {/* The card's year, playing beside its numbers: the same panel, grid and stat
+                        plates as the card above, so the page reads as one set. */}
+                    <Deferred data="wrapped" fallback={<div className="bg-card h-56 animate-pulse rounded-2xl border" />}>
+                        {wrapped ? (
+                            <section
+                                className="bg-card rounded-2xl border shadow-sm"
+                                style={{ borderColor: `color-mix(in oklab, ${edge} 45%, transparent)` }}
+                            >
+                                <div className="grid items-center gap-5 p-4 sm:grid-cols-[224px_1fr] sm:p-5">
+                                    <div className="mx-auto w-full max-w-[220px] sm:max-w-[224px]">
+                                        <StoryPhone card={card} stats={wrapped.stats} year={wrapped.year} slug={owner.slug} />
+                                    </div>
+                                    <div className="min-w-0 space-y-3 text-center sm:text-left">
+                                        <div>
+                                            <p
+                                                className="flex items-center justify-center gap-1.5 text-xs font-semibold tracking-wide uppercase sm:justify-start"
+                                                style={{ color: accent }}
+                                            >
+                                                <CalendarDays className="h-3.5 w-3.5" />
+                                                PokeHub Wrapped
+                                            </p>
+                                            <h2 className="mt-1 text-2xl font-bold tracking-tight">
+                                                {owner.name}'s {wrapped.year} on GitHub
+                                            </h2>
+                                            <p className="text-muted-foreground mt-1 text-sm">
+                                                Trainer rank <span className="text-foreground font-medium">{wrapped.stats.rank}</span>
+                                            </p>
+                                        </div>
+                                        <div className="grid grid-cols-2 gap-1.5 sm:grid-cols-4 sm:gap-2">
+                                            <Stat label="Contributions" value={compact(wrapped.stats.total)} accent={accent} />
+                                            <Stat label="Day streak" value={num(wrapped.stats.streak)} accent={accent} />
+                                            <Stat label="Power level" value={`CP ${num(powerLevel(wrapped.stats))}`} accent={accent} />
+                                            <Stat
+                                                label="Best month"
+                                                value={wrapped.stats.best_month ? month(wrapped.stats.best_month) : '—'}
+                                                accent={accent}
+                                            />
+                                        </div>
+                                        <Button asChild className="group w-full sm:w-auto">
+                                            <Link href={`/${owner.slug}/${wrapped.year}`}>
+                                                Open the {wrapped.year} Wrapped
+                                                <ArrowRight className="ml-1.5 h-4 w-4 transition-transform group-hover:translate-x-0.5" />
+                                            </Link>
+                                        </Button>
+                                        <p className="text-muted-foreground text-xs">A story video with music, a story image and a README embed</p>
+                                    </div>
+                                </div>
+                            </section>
+                        ) : (
+                            <div />
+                        )}
+                    </Deferred>
 
                     {/* The visitor is as likely to be this card's subject as a passer-by, so the
                         call to action answers whichever they are. See ctaFor. */}

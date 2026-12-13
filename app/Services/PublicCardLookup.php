@@ -104,6 +104,9 @@ class PublicCardLookup
                 'axes' => (object) ($card['axes'] ?? []),
             ],
             'claimed' => false,
+            // Still waiting on its AI text (GithubCardService::writeLore). Given up on after five
+            // minutes, so a completion that died never leaves a card shimmering forever.
+            'pending' => ($card['pending'] ?? 0) > time() - 300,
         ];
     }
 }

@@ -5,7 +5,12 @@ namespace App\Http\Controllers;
 use App\Models\Profile;
 use App\Models\ShowcaseCard;
 use App\Models\User;
+use App\Services\GithubCardService;
+use App\Services\GithubWrapped;
+use App\Support\CardPayload;
 use App\Support\Seo;
+use Illuminate\Http\JsonResponse;
+use Illuminate\Http\Request;
 use Illuminate\Support\Facades\Cache;
 use Inertia\Inertia;
 
@@ -20,12 +25,15 @@ class LandingController extends Controller
 {
     public const CACHE_KEY = 'landing.showcase';
 
-    /** Separate from CACHE_KEY on purpose - see trainers(). */
-    public const TRAINERS_KEY = 'landing.trainers';
+    /** Cards per `/api/deck` batch. */
+    private const DECK_BATCH = 8;
+
+    /** Separate from CACHE_KEY on purpose - see pool(). v2: entries carry their card too. */
+    public const TRAINERS_KEY = 'landing.trainers.v2';
 
     public function index()
     {
-        return Inertia::render('landing', $this->props([
+        $props = $this->props([
             'seo' => Seo::make([
                 'title' => config('app.name').' - any GitHub profile as a Pokemon card',
                 'description' => 'Look up any GitHub username and get a Pokemon-style trading card built from their public profile. '
@@ -40,7 +48,14 @@ class LandingController extends Controller
                     'description' => Seo::make()['description'],
                 ],
             ]),
-        ]));
+        ]);
+        // The Wrapped section plays the first showcase trainer's year. Deferred for the reason the
+        // card page gives: an uncached year is a GitHub call.
+        $demo = $props['showcase'][0]['login'] ?? null;
+
+        return Inertia::render('landing', $props + [
+            'wrapped' => Inertia::defer(fn () => $demo ? app(GithubWrapped::class)->current($demo) : null),
+        ]);
     }
 
     /**
@@ -77,53 +92,87 @@ class LandingController extends Controller
                 ->all();
         });
 
-        return ['showcase' => $showcase, 'trainers' => $this->trainers()] + $extra;
+        $pool = $this->pool();
+        shuffle($pool);
+
+        return [
+            'showcase' => $showcase,
+            // The marquee's faces, and the deck a visitor pulls cards from.
+            // The marquee's faces. The deck is not here: it loads when it scrolls into view (deck()).
+            'trainers' => array_map(fn (array $t) => ['login' => $t['login'], 'avatar' => $t['avatar']], array_slice($pool, 0, 40)),
+            'trainerCount' => count($pool),
+        ] + $extra;
     }
 
     /**
-     * Faces for the hero's link to the gallery.
+     * `/api/deck`: a batch of cards for the landing's deck, which asks for the next batch before it
+     * runs out, so it never ends. `seen` keeps a batch fresh; once the pool has nothing left that
+     * this visitor has not pulled, it deals from the whole pool again.
+     */
+    public function deck(Request $request): JsonResponse
+    {
+        $seen = array_flip(array_slice(explode(',', strtolower((string) $request->query('seen', ''))), 0, 200));
+        $pool = $this->pool();
+        $fresh = array_values(array_filter($pool, fn (array $t) => ! isset($seen[$t['login']])));
+        $deal = count($fresh) >= self::DECK_BATCH ? $fresh : $pool;
+        shuffle($deal);
+
+        return response()->json(
+            array_map(fn (array $t) => ['login' => $t['login'], 'name' => $t['name']] + $t['card'], array_slice($deal, 0, self::DECK_BATCH)),
+            200,
+            ['Cache-Control' => 'no-store'],
+        );
+    }
+
+    /**
+     * Every public generated card, for the trainer marquee, the card deck and the trainer count.
      *
-     * Real generated cards rather than the four editorial showcase entries. The whole argument that
-     * link makes is "other people are already in here", and four hand-picked celebrities are the
-     * one set of faces that cannot make it - they are the same four fanned out beside the link.
-     *
-     * Every row in `profiles` IS a generated card, so the pool is that table minus the handles
-     * whose owner has hidden themselves. `is_public` is the same flag the gallery and the public
-     * page already answer to, and it is checked here rather than trusted from anywhere else,
-     * because this is the one prop on the busiest page that puts a face on a stranger's account.
+     * Real generated cards rather than the editorial showcase entries: the whole argument these
+     * make is "other people are already in here". Every row in `profiles` IS a generated card, so
+     * the pool is that table minus the handles whose owner has hidden themselves. `is_public` is
+     * checked here rather than trusted from anywhere else, because this puts strangers' faces and
+     * cards on the busiest page in the app.
      *
      * The POOL is cached, not the pick: shuffling per request keeps the faces changing on every
      * visit while still costing one query an hour. Its own cache key, so an admin editing the
      * showcase does not have to invalidate a list that has nothing to do with it.
      *
-     * @return list<array{login: string, avatar: string}>
+     * @return list<array{login: string, avatar: string, name: string, card: array}>
      */
-    private function trainers(int $take = 4): array
+    private function pool(): array
     {
-        $pool = Cache::remember(self::TRAINERS_KEY, now()->addHour(), function () {
+        return Cache::remember(self::TRAINERS_KEY, now()->addHour(), function () {
             $hidden = User::where('is_public', false)
                 ->whereNotNull('github_login')
                 ->pluck('github_login')
                 ->map(fn ($l) => mb_strtolower((string) $l))
                 ->all();
+            // Hoisted for the reason GeneratedCards::all gives.
+            $svc = app(GithubCardService::class);
 
             return Profile::all()
-                ->map(function (Profile $p) {
+                ->map(function (Profile $p) use ($svc) {
                     // split(), not github_json: a legacy payload-only row is still a generated card.
-                    [$github] = $p->split();
+                    [$github, $card] = $p->split();
+                    if (! is_array($github) || empty($github['login']) || empty($github['avatar'])) {
+                        return null;
+                    }
 
-                    return is_array($github) && ! empty($github['login']) && ! empty($github['avatar'])
-                        ? ['login' => mb_strtolower((string) $github['login']), 'avatar' => (string) $github['avatar']]
-                        : null;
+                    return [
+                        'login' => mb_strtolower((string) $github['login']),
+                        'avatar' => (string) $github['avatar'],
+                        'name' => ($github['name'] ?? '') !== '' ? (string) $github['name'] : (string) $github['login'],
+                        'card' => CardPayload::slim([
+                            'profile' => $github + ['ai' => $card['ai'] ?? null],
+                            'rarity' => $card['rarity'] ?? $svc->rarityFor($github['login'], $github),
+                            'axes' => (object) ($card['axes'] ?? []),
+                        ]),
+                    ];
                 })
                 ->filter()
                 ->reject(fn (array $t) => in_array($t['login'], $hidden, true))
                 ->values()
                 ->all();
         });
-
-        shuffle($pool);
-
-        return array_slice($pool, 0, $take);
     }
 }

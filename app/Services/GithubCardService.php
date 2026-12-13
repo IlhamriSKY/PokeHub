@@ -142,35 +142,55 @@ class GithubCardService
         // A repo failure is not fatal: followers, age and bio still make a card.
         [$repos] = $this->ghGet('https://api.github.com/users/'.rawurlencode($login).'/repos?per_page=100&sort=pushed');
         $profile = $this->buildProfile($user, is_array($repos) ? $repos : []);
-
-        $lore = null;
+        $rarity = $this->rarityFor($login, $profile);
         $ai = $this->cfg['ai'] ?? [];
-        if (! empty($ai['enabled']) && ! empty($ai['key'])) {
-            $profile['readme'] = $this->fetchReadme($login);
-            $profile['orgs'] = $this->fetchOrgs($login);
-            // Null when the model times out. The stats card still renders, and the owner can
-            // regenerate the flavour once they claim the handle.
-            $lore = $this->aiGenerate($profile);
-            unset($profile['readme'], $profile['orgs']); // AI inputs only; keep github_json compact
+        $writesLore = ! empty($ai['enabled']) && ! empty($ai['key']);
+
+        $row = Profile::updateOrCreate(
+            ['login' => $login],
+            [
+                'github_json' => $profile,
+                // `rarity` and `axes` are stored, not derived on render, so a generated card is
+                // a card like any other: the admin lab can restyle it, and the gallery can
+                // filter on it in SQL instead of computing a tier per row in PHP.
+                //
+                // `pending` marks a card whose AI text is still being written (see writeLore).
+                'card_json' => ['ai' => null, 'rarity' => $rarity, 'axes' => $this->axesFor($login, $rarity)]
+                    + ($writesLore ? ['pending' => time()] : []),
+                'fetched_at' => time(),
+            ]
+        );
+
+        /*
+         * The card is whole without its AI text - the stats, element, rarity and foil are all
+         * here - so the visitor gets it now and the completion happens after the response has
+         * gone. A slow model used to hold the search box for up to two minutes; now it holds a
+         * shimmer on a card that is already on screen (public-card.tsx polls until it lands).
+         */
+        if ($writesLore) {
+            app()->terminating(fn () => $this->writeLore($login));
         }
 
-        $rarity = $this->rarityFor($login, $profile);
+        return [$row, null, 201];
+    }
 
-        return [
-            Profile::updateOrCreate(
-                ['login' => $login],
-                [
-                    'github_json' => $profile,
-                    // `rarity` and `axes` are stored, not derived on render, so a generated card is
-                    // a card like any other: the admin lab can restyle it, and the gallery can
-                    // filter on it in SQL instead of computing a tier per row in PHP.
-                    'card_json' => ['ai' => $lore, 'rarity' => $rarity, 'axes' => $this->axesFor($login, $rarity)],
-                    'fetched_at' => time(),
-                ]
-            ),
-            null,
-            201,
-        ];
+    /**
+     * Write the AI flavour and attacks onto a card generated without them. Runs after the
+     * response, so a failure only leaves the stats-only card it already is.
+     */
+    public function writeLore(string $login): void
+    {
+        $row = Profile::find($login);
+        [$github, $card] = $row?->split() ?? [null, null];
+        if (! is_array($github) || ! is_array($card)) {
+            return;
+        }
+
+        // AI inputs only; neither is stored, to keep github_json compact.
+        $lore = $this->aiGenerate($github + ['readme' => $this->fetchReadme($login), 'orgs' => $this->fetchOrgs($login)]);
+
+        unset($card['pending']);
+        $row->update(['card_json' => ['ai' => $lore] + $card]);
     }
 
     /** Fetch a GitHub API URL. Returns [decodedBodyOrNull, errorStringOrNull, httpCode]. */
@@ -350,11 +370,51 @@ class GithubCardService
             'chat_template_kwargs' => ['enable_thinking' => false],
         ];
 
+        // The main endpoint, then the fallback when it is down, slow or answers with no usable card.
+        $lore = null;
+        foreach ([$ai, $ai['fallback'] ?? []] as $ep) {
+            if (! empty($ep['base_url']) && ! empty($ep['key'])) {
+                $lore = $this->aiAsk($ep, ['model' => $ep['model']] + $payload);
+            }
+            if ($lore !== null) {
+                break;
+            }
+        }
+        if ($lore === null) {
+            return null;
+        }
+
+        // Hard clamps so text can never overflow the card, even if the model ignores limits.
+        $attacks = [];
+        foreach (($lore['attacks'] ?? []) as $a) {
+            $attacks[] = [
+                'name' => mb_substr(trim((string) ($a['name'] ?? 'Attack')), 0, 16),
+                'cost' => max(1, min(4, (int) ($a['cost'] ?? 2))),
+                'damage' => $this->clampDamage((string) ($a['damage'] ?? '')),
+                'desc' => $this->clampText((string) ($a['desc'] ?? ''), 130),
+            ];
+        }
+
+        return [
+            'species' => mb_substr(trim((string) ($lore['species'] ?? '')), 0, 22),
+            // Each budget sits a little above its prompt limit, so a slightly over-long response is
+            // still cut on a sentence boundary rather than mid-word.
+            'flavor' => $this->clampText((string) $lore['flavor'], 110),
+            // Falls back to the flavour when the model omits it, so older rows still render.
+            'effect' => $this->clampText((string) ($lore['effect'] ?? $lore['flavor']), 210),
+            'attacks' => array_slice($attacks, 0, 2),
+            'ai' => true,
+        ];
+    }
+
+    /** One endpoint's answer, as the card JSON, or null when it failed or returned none. */
+    private function aiAsk(array $ep, array $payload): ?array
+    {
         try {
-            $res = Http::withHeaders(['Authorization' => 'Bearer '.$ai['key']])
+            $res = Http::withHeaders(['Authorization' => 'Bearer '.$ep['key']])
                 ->connectTimeout(8)
-                ->timeout((int) ($ai['timeout'] ?? 25))
-                ->post(rtrim($ai['base_url'], '/').'/chat/completions', $payload);
+                ->timeout((int) ($ep['timeout'] ?? 25))
+                ->post(rtrim($ep['base_url'], '/').'/chat/completions', $payload);
         } catch (Throwable) {
             return null;
         }
@@ -385,27 +445,7 @@ class GithubCardService
             return null;
         }
 
-        // Hard clamps so text can never overflow the card, even if the model ignores limits.
-        $attacks = [];
-        foreach (($lore['attacks'] ?? []) as $a) {
-            $attacks[] = [
-                'name' => mb_substr(trim((string) ($a['name'] ?? 'Attack')), 0, 16),
-                'cost' => max(1, min(4, (int) ($a['cost'] ?? 2))),
-                'damage' => $this->clampDamage((string) ($a['damage'] ?? '')),
-                'desc' => $this->clampText((string) ($a['desc'] ?? ''), 130),
-            ];
-        }
-
-        return [
-            'species' => mb_substr(trim((string) ($lore['species'] ?? '')), 0, 22),
-            // Each budget sits a little above its prompt limit, so a slightly over-long response is
-            // still cut on a sentence boundary rather than mid-word.
-            'flavor' => $this->clampText((string) $lore['flavor'], 110),
-            // Falls back to the flavour when the model omits it, so older rows still render.
-            'effect' => $this->clampText((string) ($lore['effect'] ?? $lore['flavor']), 210),
-            'attacks' => array_slice($attacks, 0, 2),
-            'ai' => true,
-        ];
+        return $lore;
     }
 
     /** Trim to at most $max characters, preferring a sentence boundary. */
